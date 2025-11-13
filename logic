@@ -1,0 +1,327 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <stdint.h>
+
+// --- Configuration Constants ---
+#define MAX_TRANSACTIONS_PER_BLOCK 5
+#define MAX_BANKS 3
+#define MAX_ACCOUNTS 10
+#define ADDRESS_LEN 32
+#define HASH_LEN 32
+
+// A simple placeholder for a secure cryptographic hash function (SHA-256 in a real implementation)
+// This is non-cryptographic and for simulation only.
+void simple_hash(const char *input, char *output) {
+    uint32_t hash = 5381;
+    int c;
+
+    while ((c = *input++)) {
+        // Simple polynomial hashing for simulation purposes
+        hash = ((hash << 5) + hash) + c; 
+    }
+
+    // Convert the 32-bit hash to a hexadecimal string representation
+    sprintf(output, "%08x", hash);
+}
+
+// --- 1. dEUR Token Transaction Structure ---
+
+typedef struct {
+    char sender_address[ADDRESS_LEN];
+    char recipient_address[ADDRESS_LEN];
+    // Amount is stored as a 64-bit integer to simulate high precision (e.g., 1 EUR = 10^8 units)
+    // Here we use simple integers for simplicity.
+    int amount; 
+    char signature[HASH_LEN]; // Placeholder for ECDSA signature in a real system
+} Transaction;
+
+// --- 2. Bank Node (Validator) Structure for BPS ---
+
+typedef struct {
+    int id;
+    char name[30];
+    // In a real PoS system, this would be locked collateral (stake)
+    int stake_amount; 
+    int is_validator; 
+} BankNode;
+
+// --- 3. Block Structure ---
+
+typedef struct {
+    int index;
+    long long timestamp;
+    char previous_hash[HASH_LEN];
+    char current_hash[HASH_LEN];
+    char validated_by_bank_id[5]; // Which bank validated the block
+    Transaction transactions[MAX_TRANSACTIONS_PER_BLOCK];
+    int transaction_count;
+} Block;
+
+// --- Global Data Structures (Ledger and Chain) ---
+
+// Simplified Account Balance Ledger (map is simulated with an array)
+typedef struct {
+    char address[ADDRESS_LEN];
+    int balance;
+} Account;
+
+Account g_ledger[MAX_ACCOUNTS] = {0};
+int g_account_count = 0;
+
+// Bank Validators (The permissioned layer)
+BankNode g_banks[MAX_BANKS] = {
+    {1, "EuroBank A", 10000, 1},
+    {2, "Central Finance B", 50000, 1},
+    {3, "Global Trust C", 20000, 1}
+};
+
+// Blockchain (Simulated as a simple array for simplicity)
+Block g_blockchain[100];
+int g_chain_length = 0;
+Transaction g_pending_transactions[100];
+int g_pending_count = 0;
+
+// --- Utility Functions ---
+
+// Finds or creates an account and returns its index
+int get_or_create_account(const char *address) {
+    for (int i = 0; i < g_account_count; i++) {
+        if (strcmp(g_ledger[i].address, address) == 0) {
+            return i;
+        }
+    }
+    if (g_account_count < MAX_ACCOUNTS) {
+        strncpy(g_ledger[g_account_count].address, address, ADDRESS_LEN);
+        g_ledger[g_account_count].balance = 0; // Starts with 0 balance
+        return g_account_count++;
+    }
+    return -1; // Error: Ledger is full
+}
+
+// Function to print the current state of the dEUR ledger
+void print_ledger() {
+    printf("\n--- dEUR Ledger Balances ---\n");
+    for (int i = 0; i < g_account_count; i++) {
+        printf("Address %s: %d dEUR\n", g_ledger[i].address, g_ledger[i].balance);
+    }
+    printf("----------------------------\n");
+}
+
+// --- Blockchain Core Logic ---
+
+// Calculates the hash for a block based on its contents
+void calculate_block_hash(const Block *block, char *output_hash) {
+    char data_to_hash[2048];
+    // Concatenate essential block data for hashing
+    sprintf(data_to_hash, "%d%lld%s%s%d", 
+            block->index, 
+            block->timestamp, 
+            block->previous_hash, 
+            block->validated_by_bank_id,
+            block->transaction_count);
+
+    for (int i = 0; i < block->transaction_count; i++) {
+        char tx_data[256];
+        sprintf(tx_data, "%s%s%d", 
+                block->transactions[i].sender_address, 
+                block->transactions[i].recipient_address, 
+                block->transactions[i].amount);
+        strcat(data_to_hash, tx_data);
+    }
+    
+    simple_hash(data_to_hash, output_hash);
+}
+
+// Creates the initial block (Genesis Block)
+void create_genesis_block() {
+    Block genesis = {0};
+    genesis.index = 0;
+    genesis.timestamp = time(NULL);
+    // Previous hash is "0" for the first block
+    strcpy(genesis.previous_hash, "00000000"); 
+    
+    // Initial token distribution (e.g., to Bank A)
+    Transaction mint_tx = {
+        .sender_address = "SYSTEM", 
+        .recipient_address = "BANK_A_001", 
+        .amount = 100000
+    };
+    
+    // Add transaction to block
+    genesis.transactions[0] = mint_tx;
+    genesis.transaction_count = 1;
+    strcpy(genesis.validated_by_bank_id, "SYSTEM");
+    
+    // Calculate and assign the hash
+    calculate_block_hash(&genesis, genesis.current_hash);
+    
+    g_blockchain[g_chain_length++] = genesis;
+    
+    // Update ledger for the initial supply
+    int index = get_or_create_account("BANK_A_001");
+    if (index != -1) {
+        g_ledger[index].balance = 100000;
+    }
+
+    printf("Genesis Block created. dEUR Supply: 100000\n");
+}
+
+// Function to process and validate a transaction
+int process_transaction(const Transaction *tx) {
+    if (tx->amount <= 0) return 0; // Invalid amount
+    
+    // SYSTEM transactions (e.g., minting) don't need balance check
+    if (strcmp(tx->sender_address, "SYSTEM") == 0) {
+        return 1;
+    }
+    
+    int sender_idx = get_or_create_account(tx->sender_address);
+    if (sender_idx == -1 || g_ledger[sender_idx].balance < tx->amount) {
+        printf("!!! Transaction Failed: Insufficient balance for %s\n", tx->sender_address);
+        return 0; // Insufficient funds
+    }
+    
+    // Signature/validation would go here in a real app (simplified to always succeed)
+    
+    // Add to pending transactions
+    if (g_pending_count < 100) {
+        g_pending_transactions[g_pending_count++] = *tx;
+        printf("Transaction added to pending pool: %s -> %s, Amount: %d\n", tx->sender_address, tx->recipient_address, tx->amount);
+        return 1;
+    }
+    return 0;
+}
+
+// Simulates the BPS (Bank Proof-of-Stake) validation process
+int validate_and_add_block() {
+    if (g_pending_count == 0) {
+        printf("\nNo pending transactions to create a new block.\n");
+        return 0;
+    }
+
+    // --- 1. Select the Validator (Simulated PoS) ---
+    // In a real PoS, a validator is algorithmically selected based on stake.
+    // Here, we cycle through the defined Bank Nodes.
+    BankNode *validator = &g_banks[(g_chain_length) % MAX_BANKS];
+
+    printf("\n--- Starting Block Validation (BPS) ---\n");
+    printf("Validator Selected: Bank %d (%s) based on simulated PoS.\n", validator->id, validator->name);
+    
+    Block new_block = {0};
+    const Block *last_block = &g_blockchain[g_chain_length - 1];
+
+    // --- 2. Build the Block Header ---
+    new_block.index = g_chain_length;
+    new_block.timestamp = time(NULL);
+    strcpy(new_block.previous_hash, last_block->current_hash);
+    sprintf(new_block.validated_by_bank_id, "%d", validator->id);
+
+    // --- 3. Package Transactions ---
+    int tx_to_include = (g_pending_count > MAX_TRANSACTIONS_PER_BLOCK) ? MAX_TRANSACTIONS_PER_BLOCK : g_pending_count;
+    
+    for (int i = 0; i < tx_to_include; i++) {
+        new_block.transactions[i] = g_pending_transactions[i];
+    }
+    new_block.transaction_count = tx_to_include;
+
+    // --- 4. Finalize and Validate ---
+    calculate_block_hash(&new_block, new_block.current_hash);
+
+    // In a real system, the validator signs the block here.
+    printf("Block %d Validated and Hashed: %s\n", new_block.index, new_block.current_hash);
+
+    // --- 5. Commit to Chain and Update Ledger ---
+    g_blockchain[g_chain_length++] = new_block;
+    
+    for (int i = 0; i < tx_to_include; i++) {
+        const Transaction *tx = &new_block.transactions[i];
+        
+        int sender_idx = get_or_create_account(tx->sender_address);
+        int recipient_idx = get_or_create_account(tx->recipient_address);
+
+        if (strcmp(tx->sender_address, "SYSTEM") != 0) {
+            g_ledger[sender_idx].balance -= tx->amount;
+        }
+        g_ledger[recipient_idx].balance += tx->amount;
+    }
+    
+    // Clear the included pending transactions (simple shift for simulation)
+    memmove(g_pending_transactions, g_pending_transactions + tx_to_include, (g_pending_count - tx_to_include) * sizeof(Transaction));
+    g_pending_count -= tx_to_include;
+
+    printf("Block %d successfully added to BPS chain.\n", new_block.index);
+    return 1;
+}
+
+// --- Main Simulation ---
+
+int main() {
+    printf("dEUR Token Ledger Simulation on BitcoinPoS (BPS) Chain\n");
+    printf("------------------------------------------------------\n");
+
+    // Initialize the blockchain
+    create_genesis_block();
+
+    // --- Initial Bank/User Accounts ---
+    // Addresses are simplified names for simulation
+    get_or_create_account("BANK_B_002");
+    get_or_create_account("USER_ALICE");
+    get_or_create_account("USER_BOB");
+
+    // Simulate initial distribution from the minting address (BANK_A_001)
+    process_transaction(&(Transaction){
+        .sender_address = "BANK_A_001", 
+        .recipient_address = "BANK_B_002", 
+        .amount = 30000
+    });
+    
+    process_transaction(&(Transaction){
+        .sender_address = "BANK_A_001", 
+        .recipient_address = "USER_ALICE", 
+        .amount = 1000
+    });
+
+    // --- First Transaction Block ---
+    validate_and_add_block();
+    print_ledger();
+    
+    // --- Second Set of Transactions ---
+    // Alice sends dEUR to Bob
+    process_transaction(&(Transaction){
+        .sender_address = "USER_ALICE", 
+        .recipient_address = "USER_BOB", 
+        .amount = 500
+    });
+
+    // Bank B sends dEUR back to Bank A
+    process_transaction(&(Transaction){
+        .sender_address = "BANK_B_002", 
+        .recipient_address = "BANK_A_001", 
+        .amount = 5000
+    });
+    
+    // An invalid transaction (Alice tries to send more than she has left)
+    process_transaction(&(Transaction){
+        .sender_address = "USER_ALICE", 
+        .recipient_address = "USER_BOB", 
+        .amount = 10000 // Fails, Alice only has 500 remaining
+    });
+
+    // --- Second Block Validation ---
+    validate_and_add_block();
+    print_ledger();
+
+    // --- Print Final Chain Summary ---
+    printf("\n--- BPS Chain History (%d Blocks) ---\n", g_chain_length);
+    for (int i = 0; i < g_chain_length; i++) {
+        printf("Block %d: Hash: %s | Previous: %s | Validated By: Bank %s\n", 
+               g_blockchain[i].index, 
+               g_blockchain[i].current_hash, 
+               g_blockchain[i].previous_hash,
+               g_blockchain[i].validated_by_bank_id);
+    }
+    
+    return 0;
+}
